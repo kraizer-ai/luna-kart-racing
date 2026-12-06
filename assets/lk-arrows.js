@@ -1,15 +1,4 @@
-// hotfix 2026-12-06: under assets/ this file is only reached by an old page that a browser kept (new pages
-// load their scripts from a folder per build). Move such a page to the site's current build, once.
-(function(){try{
-  var cs=document.currentScript;
-  if(!cs||!/\/assets\/lk-[a-z]+\.js/.test(cs.src||"")||window.lkPage||window.__lkMoved)return;
-  window.__lkMoved=1;var t0=Date.now();
-  fetch("./build.txt?t="+t0,{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){
-    t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t)||Date.now()-t0>8000)return;
-    try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}
-    var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);
-  }).catch(function(){});
-}catch(e){}})();
+/*lk-old-page: hotfix 2026-12-06. Pages since build 12-06f carry a build mark (window.lkPage) and load their scripts from a folder per build, so this file under its old address is only reached by a game page that a browser kept from before. Such a page opens the site's current build by itself: once, never while driving.*/(function(){try{var G=globalThis;if(typeof document==="undefined"||G.lkPage||G.__lkMoved||location.protocol==="file:"||!document.getElementById("playSolo"))return;var cs=document.currentScript;if(!cs||!/\/assets\/lk-[a-z]+\.js|\/como-access\.js/.test(cs.src||""))return;G.__lkMoved=1;var dr=function(){try{var L=G.luna;return!!(L&&L.state&&L.state.driving);}catch(e){return false;}},go=function(){if(dr()){setTimeout(go,3000);return;}fetch("./build.txt?t="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t))return;if(dr()){setTimeout(go,3000);return;}try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);}).catch(function(){});};go();}catch(e){}})();/*/lk-old-page*/
 // Proximity arrows (owner's design, 2026-12-06).
 // In the four close views (driver's seat, above the seat, right behind, above right behind) a chevron
 // points at each kart that is close behind or beside you but not on screen. Nothing shows in the high

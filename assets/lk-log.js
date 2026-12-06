@@ -1,15 +1,4 @@
-// hotfix 2026-12-06: under assets/ this file is only reached by an old page that a browser kept (new pages
-// load their scripts from a folder per build). Move such a page to the site's current build, once.
-(function(){try{
-  var cs=document.currentScript;
-  if(!cs||!/\/assets\/lk-[a-z]+\.js/.test(cs.src||"")||window.lkPage||window.__lkMoved)return;
-  window.__lkMoved=1;var t0=Date.now();
-  fetch("./build.txt?t="+t0,{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){
-    t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t)||Date.now()-t0>8000)return;
-    try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}
-    var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);
-  }).catch(function(){});
-}catch(e){}})();
+/*lk-old-page: hotfix 2026-12-06. Pages since build 12-06f carry a build mark (window.lkPage) and load their scripts from a folder per build, so this file under its old address is only reached by a game page that a browser kept from before. Such a page opens the site's current build by itself: once, never while driving.*/(function(){try{var G=globalThis;if(typeof document==="undefined"||G.lkPage||G.__lkMoved||location.protocol==="file:"||!document.getElementById("playSolo"))return;var cs=document.currentScript;if(!cs||!/\/assets\/lk-[a-z]+\.js|\/como-access\.js/.test(cs.src||""))return;G.__lkMoved=1;var dr=function(){try{var L=G.luna;return!!(L&&L.state&&L.state.driving);}catch(e){return false;}},go=function(){if(dr()){setTimeout(go,3000);return;}fetch("./build.txt?t="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t))return;if(dr()){setTimeout(go,3000);return;}try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);}).catch(function(){});};go();}catch(e){}})();/*/lk-old-page*/
 // Freeze recorder (opt-in, 2026-12-06).
 // ?log=1 turns it on for this device (remembered), ?log=0 turns it off and deletes what it kept.
 // Every frame that takes 0.3 s or more is written down with what happened in it: shader programs linked,
@@ -265,6 +254,13 @@
       try { const c = window.luna.conditions; L.cond = `${c.weather}/${c.time}`; } catch {}
       if (!L.build && globalThis.lkBuild) L.build = globalThis.lkBuild;
       if (!L.page && window.lkPage) L.page = window.lkPage;
+      if (!L.open) try {
+        const net = (e) => (e && e.transferSize > 0 ? '서버' : e && e.transferSize === 0 ? '폰 저장본' : '?');
+        const n = performance.getEntriesByType('navigation')[0];
+        const m = performance.getEntriesByType('resource').find((r) => /\/main-[^/]*\.js/.test(r.name));
+        const v = new URLSearchParams(location.search).get('lkv');
+        if (m || p !== 'loading') L.open = `${n ? n.type : '?'} · 페이지 ${net(n)} · 게임 파일 ${m ? m.name.split('/').slice(-2, -1)[0] + ' ' + net(m) : '?'}${navigator.standalone ? ' · 홈 화면 앱' : ''}${v ? ' · lkv=' + v.slice(0, 12) : ''}`;
+      } catch {}
     }
     try {
       const s = window.luna && window.luna.state;
@@ -340,13 +336,14 @@
     const o = [];
     o.push(`루나 카트 멈춤 기록 · ${new Date(S.at).toLocaleString('ko-KR')} · 빌드 ${S.build || '수정 전 파일'}${S.page && S.page !== S.build ? ' (페이지 ' + S.page + ')' : ''}`);
     o.push(`기기: ${S.dev.os} · ${S.dev.br} · GPU ${S.dev.gpu || '?'} · 병렬컴파일 ${S.dev.par ? 'O' : 'X'} · 화면 ${S.dev.scr} · 캔버스 ${S.dev.cv || '?'} · 메모리 ${S.dev.mem || '?'}GB · 코어 ${S.dev.cores || '?'}`);
+    if (S.open) o.push(`열기: ${S.open}`);
     o.push(`그래픽: ${S.q.map(([t, v]) => `${sec(t)}s ${v}`).join(', ') || '?'}`);
     o.push(`단계: ${S.ph.map(([t, p]) => `${sec(t)}s ${p}`).join(', ')}${S.cond ? ` · 조건 ${S.cond}` : ''}`);
     const B = ['~25', '~40', '~70', '~120', '~200', '~300', '300+'];
     for (const [p, h] of Object.entries(S.hist || {})) if (h.some((n) => n > 0)) o.push(`프레임 ${p} (ms): ${h.map((n, i) => `${B[i]} ${n}`).join(' · ')}`);
     if (S.lost.length) o.push(`그래픽 끊김: ${S.lost.map(sec).join('s, ')}s`);
     if (S.zoom.length) o.push(`화면 확대: ${S.zoom.map(([t, z]) => `${sec(t)}s x${z}`).join(', ')}`);
-    for (const x of Array.isArray(S.prime) ? S.prime : S.prime ? [S.prime] : []) o.push(`미리 그리기 ${sec(x.at || 0)}s: ${sec(x.ms)}초 · ${x.objects}개${x.variants ? ' · 변형 ' + x.variants : ''}${x.path ? ' · ' + x.path : ''} · 오래 걸린 부분 ${(x.slowest || []).map(([n, ms]) => `${n} ${sec(ms)}초`).join(', ')}${x.error ? ' · 오류 ' + x.error : ''}`);
+    for (const x of Array.isArray(S.prime) ? S.prime : S.prime ? [S.prime] : []) o.push(`미리 그리기 ${sec(x.at || 0)}s: ${sec(x.ms)}초 · ${x.objects}개${x.variants ? ' · 변형 ' + x.variants : ''}${x.path ? ' · ' + x.path : ''}${x.lazy ? ' · 안 풀린 조각 재질 ' + x.lazy : ''} · 오래 걸린 부분 ${(x.slowest || []).map(([n, ms]) => `${n} ${sec(ms)}초`).join(', ')}${x.error ? ' · 오류 ' + x.error : ''}`);
     if (S.ev && S.ev.length) o.push(`이벤트: ${S.ev.map(([t, n]) => `${sec(t)}s ${n}`).join(', ')}`);
     o.push(`멈춤 ${S.fz.length}번 (0.3초 이상 · 페이지 연 뒤 초 [단계 +초]):`);
     for (const f of S.fz) {

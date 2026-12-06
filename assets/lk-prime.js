@@ -1,15 +1,4 @@
-// hotfix 2026-12-06: under assets/ this file is only reached by an old page that a browser kept (new pages
-// load their scripts from a folder per build). Move such a page to the site's current build, once.
-(function(){try{
-  var cs=document.currentScript;
-  if(!cs||!/\/assets\/lk-[a-z]+\.js/.test(cs.src||"")||window.lkPage||window.__lkMoved)return;
-  window.__lkMoved=1;var t0=Date.now();
-  fetch("./build.txt?t="+t0,{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){
-    t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t)||Date.now()-t0>8000)return;
-    try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}
-    var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);
-  }).catch(function(){});
-}catch(e){}})();
+/*lk-old-page: hotfix 2026-12-06. Pages since build 12-06f carry a build mark (window.lkPage) and load their scripts from a folder per build, so this file under its old address is only reached by a game page that a browser kept from before. Such a page opens the site's current build by itself: once, never while driving.*/(function(){try{var G=globalThis;if(typeof document==="undefined"||G.lkPage||G.__lkMoved||location.protocol==="file:"||!document.getElementById("playSolo"))return;var cs=document.currentScript;if(!cs||!/\/assets\/lk-[a-z]+\.js|\/como-access\.js/.test(cs.src||""))return;G.__lkMoved=1;var dr=function(){try{var L=G.luna;return!!(L&&L.state&&L.state.driving);}catch(e){return false;}},go=function(){if(dr()){setTimeout(go,3000);return;}fetch("./build.txt?t="+Date.now(),{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t))return;if(dr()){setTimeout(go,3000);return;}try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);}).catch(function(){});};go();}catch(e){}})();/*/lk-old-page*/
 // Draw everything once on the loading screen (hotfix 2026-12-06).
 //
 // Every device pays something the first time an object is drawn with a shader (the GPU driver builds what
@@ -27,6 +16,8 @@
 //  - every object is drawn even if it is hidden, outside the view, or an instanced/particle object that has
 //    nothing to show yet (instance count 0, empty draw range): those get one instance for this draw;
 //  - after each part one pixel is read back, so the phone finishes the preparation here and not in a race;
+//  - a material that only park tiles still packed carry (they are unpacked when they come near) is drawn on
+//    one unpacked tile;
 //  - a material that already has more than one shader variant (three.js keeps them per material and can
 //    switch between them in play) is drawn once with each of them.
 // It runs at the end of loading and again at the end of race setup (the start gate, the race kart's paint,
@@ -97,10 +88,15 @@
           for (let n = X; n && n !== S; n = n.parent) if (!n.visible) set(n, 'visible', true);
           let count = 0;
           const mats = new Set();
+          const cand = new Set();   // every material a park tile of this part carries, packed or not
+          let proxy = null;         // one unpacked park tile
           X.traverse((o) => {
             if (o.isLight) return;
             const g = o.geometry;
+            const tile = !!(o.isMesh && o.userData && o.userData.tile);
+            if (tile) for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) if (m) cand.add(m);
             if (g && !g.index && !(g.attributes && g.attributes.position)) return;   // a park tile not unpacked
+            if (tile && !proxy && g && g.index) proxy = o;
             if (!o.visible) set(o, 'visible', true);
             if (o.frustumCulled) set(o, 'frustumCulled', false);
             if (o.isInstancedMesh && !(o.count > 0)) set(o, 'count', 1);
@@ -109,7 +105,9 @@
               if (g.drawRange && !(g.drawRange.count > 0)) set(g.drawRange, 'count', Infinity);
             }
             const ms = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-            for (const m of ms) if (m) { if (m.visible === false) set(m, 'visible', true); if (drawable(o)) mats.add(m); }
+            // of a material list only the entries that a group of the geometry really draws count as drawn
+            const used = Array.isArray(o.material) ? new Set(((g && g.groups) || []).filter((x) => x.count > 0).map((x) => o.material[x.materialIndex])) : null;
+            for (const m of ms) if (m) { if (m.visible === false) set(m, 'visible', true); if (drawable(o) && (!used || used.has(m))) mats.add(m); }
             if (drawable(o)) count++;
           });
           // a light that a shown group brought along is switched off again for this draw
@@ -131,6 +129,19 @@
               for (const [mp, others] of alt) if (others[k]) { back.push([mp, mp.currentProgram]); mp.currentProgram = others[k]; mp.uniformsList = null; }
               try { draw(); finish(); } finally { for (const [mp, cur] of back) { mp.currentProgram = cur; mp.uniformsList = null; } }
               info.variants += back.length;
+            }
+            // Park tiles are unpacked only when they come near, and a packed tile can carry a material that no
+            // unpacked tile draws yet (glass, the near or far kind, the road-cut and weather kinds, the phone's
+            // ground): the first tile that shows it later would be a first draw in the middle of a race. So one
+            // unpacked tile is drawn once with each of them (same vertex layout for every tile).
+            if (proxy) {
+              try { const sw = W && W.statics; if (sw && sw.mobileGround && sw.group === X) cand.add(sw.mobileGround); } catch {}
+              for (const m of [...cand].filter((x) => !mats.has(x)).slice(0, 16)) {
+                const keep = proxy.material, vis = m.visible;
+                try { proxy.material = m; m.visible = true; draw(); finish(); info.lazy = (info.lazy || 0) + 1; }
+                catch (e) { console.warn('Prime: tile material', m.name, e); }
+                finally { proxy.material = keep; m.visible = vis; }
+              }
             }
           }
           info.objects += count;
