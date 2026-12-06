@@ -40,7 +40,7 @@
      per build, so it cannot loop. A page that has just arrived also replaces the copies of itself that the browser
      kept under its usual addresses. */
   (function(){
-    var B="12-06g",busy=0,last=0,moving=0;window.lkPage=B;
+    var B="12-06h",busy=0,last=0,moving=0;window.lkPage=B;
     function driving(){try{var L=window.luna;return !!(L&&L.state&&L.state.driving);}catch(e){return false;}}
     function tag(s){try{var e=document.getElementById("lkBuildTag");if(e)e.textContent=s;}catch(e2){}}
     function move(t){
@@ -75,9 +75,9 @@
   })();
 </script>
 <!--/lk-build-->
-<script src="./b1206g/lk-log.js" defer></script>
-<script src="./b1206g/lk-prime.js" defer></script>
-  <script src="./b1206g/lk-arrows.js" defer></script>
+<script src="./b1206h/lk-log.js" defer></script>
+<script src="./b1206h/lk-prime.js" defer></script>
+  <script src="./b1206h/lk-arrows.js" defer></script>
     <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -89,7 +89,7 @@
   
   
   <style>html,body{margin:0;background:#07100f}img:not([src]){visibility:hidden}</style>
-  <link rel="stylesheet" href="./b1206g/main-DV3LWsMi.css" />
+  <link rel="stylesheet" href="./b1206h/main-DV3LWsMi.css" />
   <meta name="luna-asset-parts" content="asset-parts.json" />
   <meta name="luna-asset-hashes" content="asset-hashes-7f10c3e77a682189.json" />
   <meta name="luna-lobby" content="https://luna-drive.byeoksa.workers.dev" />
@@ -111,7 +111,7 @@
     <section id="intro" class="intro" aria-label="시작 화면" data-background="./brand/keyart.jpg">
       <video id="introVideo" class="intro-video" muted loop playsinline preload="auto" aria-hidden="true"></video>
       <div class="intro-shade"></div>
-      <!--lk-tag--><div id="lkBuildTag" style="position:absolute;top:calc(env(safe-area-inset-top,0px) + 4px);right:8px;z-index:3;font:600 10px/1.2 system-ui,sans-serif;color:rgba(255,255,255,.6);text-shadow:0 1px 4px #000;pointer-events:none">빌드 12-06g</div><!--/lk-tag-->
+      <!--lk-tag--><div id="lkBuildTag" style="position:absolute;top:calc(env(safe-area-inset-top,0px) + 4px);right:8px;z-index:3;font:600 10px/1.2 system-ui,sans-serif;color:rgba(255,255,255,.6);text-shadow:0 1px 4px #000;pointer-events:none">빌드 12-06h</div><!--/lk-tag-->
       <h1 class="intro-brand"><img data-src="./brand/logo.webp" alt="동탄호수공원 루나 카트 레이싱 · LUNA KART RACING" /></h1>
       <div id="introLoad" class="intro-load" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="불러오는 중">
         <div class="intro-status"><span id="introStatus">길의 위치와 풍경을 불러옵니다</span><b id="introPercent">0%</b></div>
@@ -281,7 +281,7 @@
     function load(src,type){return new Promise((resolve,reject)=>{const s=document.createElement('script');if(type)s.type=type;s.src=src;s.onload=resolve;s.onerror=()=>reject(Error('실행 파일을 열지 못했습니다. 배포 폴더가 함께 있는지 확인해 주세요.'));document.body.append(s);});}
     try{
       if(location.protocol==='file:'){const css=document.createElement('link');css.rel='stylesheet';css.href='./offline/app.css';document.head.append(css);await load('./offline/assets.js');await load('./offline/app.js');}
-      else await load("./b1206g/index-RNuW1zMx.js",'module');
+      else await load("./b1206h/index-RNuW1zMx.js",'module');
     }catch(error){document.getElementById('loadStatus').textContent=error.message;document.getElementById('startLabel').textContent='실행 자료를 확인해 주세요';window.lunaError={message:error.message};}
   });
 </script>
