@@ -3,7 +3,34 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
-  <meta name="mobile-web-app-capable" content="yes" />
+  <script>
+  /* hotfix 2026-12-06: keep the page at its own scale on phones */
+  (function(){
+    var v=window.visualViewport,last=0,lx=0,ly=0;
+    function zoomed(){return !!v&&v.scale>1.01;}
+    function typing(t){return !!(t&&t.closest&&t.closest('input,textarea,select,[contenteditable="true"]'));}
+    function control(t){return !!(t&&t.closest&&t.closest('.touch-controls,.steer-zone,#world'));}
+    function plain(t){return !(t&&t.closest&&t.closest('button,a,select,label,input,textarea,[role="button"]'));}
+    ['touchstart','touchmove','gesturestart','gesturechange','gestureend'].forEach(function(n){
+      window.addEventListener(n,function(e){if(zoomed()&&(!e.touches||e.touches.length>1))e.stopImmediatePropagation();},{capture:true,passive:true});
+    });
+    document.addEventListener('touchstart',function(e){if(!zoomed()&&e.touches.length>1)e.preventDefault();},{passive:false});
+    document.addEventListener('gesturestart',function(e){if(!zoomed())e.preventDefault();},{passive:false});
+    document.addEventListener('gesturechange',function(e){if(!zoomed())e.preventDefault();},{passive:false});
+    document.addEventListener('touchend',function(e){
+      var t=e.changedTouches&&e.changedTouches[0],now=Date.now();
+      if(t&&!typing(e.target)&&(control(e.target)||plain(e.target))&&now-last<350&&Math.abs(t.clientX-lx)<48&&Math.abs(t.clientY-ly)<48)e.preventDefault();
+      last=now;if(t){lx=t.clientX;ly=t.clientY;}
+    },{passive:false});
+    var meta=document.querySelector('meta[name="viewport"]');
+    if(meta&&v){var base=meta.getAttribute('content'),timer=0;
+      v.addEventListener('resize',function(){if(!zoomed())return;clearTimeout(timer);timer=setTimeout(function(){
+        if(!zoomed())return;meta.setAttribute('content',base+',minimum-scale=1');
+        setTimeout(function(){meta.setAttribute('content',base);},60);},900);});
+    }
+  })();
+</script>
+<meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="theme-color" content="#122323" />
