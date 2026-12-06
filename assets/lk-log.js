@@ -1,0 +1,240 @@
+// Freeze recorder (opt-in, 2026-12-06).
+// ?log=1 turns it on for this device (remembered), ?log=0 turns it off and deletes what it kept.
+// Every frame that takes 0.3 s or more is written down with what happened in it: shader programs linked,
+// texture and buffer uploads, time spent waiting inside WebGL, karts on screen, JS memory, the race phase
+// and (where the browser reports it) the scripts that ran. A small "기록" button at the top left opens the
+// list with a copy button. The last three page visits are kept on the device; nothing is sent anywhere.
+(() => {
+  const FLAG = 'lk.log', DATA = 'lk.log.data', MIN = 300, KEEP = 3;
+  const q = new URLSearchParams(location.search).get('log');
+  try {
+    if (q === '1') localStorage.setItem(FLAG, '1');
+    if (q === '0') { localStorage.removeItem(FLAG); localStorage.removeItem(DATA); }
+  } catch {}
+  let on = q === '1';
+  try { on = on || localStorage.getItem(FLAG) === '1'; } catch {}
+  if (!on || q === '0') return;
+
+  const now = () => performance.now();
+  const ua = navigator.userAgent;
+  const L = {
+    v: 1, at: Date.now(), ph: [], q: [], fz: [], zoom: [], lost: [],
+    dev: {
+      os: (ua.match(/Android [\d.]+|iPhone OS [\d_]+|CPU OS [\d_]+|Windows NT [\d.]+|Mac OS X [\d_.]+/) || ['?'])[0].replace(/_/g, '.'),
+      br: (ua.match(/SamsungBrowser\/[\d.]+|CriOS\/[\d.]+|EdgA?\/[\d.]+|Firefox\/[\d.]+|Chrome\/[\d.]+|Version\/[\d.]+/) || ['?'])[0],
+      scr: `${screen.width}x${screen.height}@${(window.devicePixelRatio || 1).toFixed(2)}`,
+      mem: navigator.deviceMemory || null, cores: navigator.hardwareConcurrency || null,
+    },
+  };
+  let store = [];
+  try { store = JSON.parse(localStorage.getItem(DATA) || '[]'); } catch {}
+  if (!Array.isArray(store)) store = [];
+  store = [L, ...store.filter((s) => s && s.v === 1)].slice(0, KEEP);
+  let dirty = true;
+  const save = () => { if (!dirty) return; dirty = false; try { localStorage.setItem(DATA, JSON.stringify(store)); } catch {} };
+
+  // GPU name, and every WebGL call that compiles, uploads or waits
+  const gl = { link: 0, tex: 0, texMB: 0, bufMB: 0, ms: 0 };
+  try {
+    const gc = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type) {
+      const c = gc.apply(this, arguments);
+      try {
+        if (c && !L.dev.gpu && /^webgl/.test(String(type))) {
+          const ext = c.getExtension('WEBGL_debug_renderer_info');
+          L.dev.gpu = String(c.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : c.RENDERER)).slice(0, 90);
+          L.dev.par = (c.getSupportedExtensions() || []).includes('KHR_parallel_shader_compile');
+        }
+      } catch {}
+      return c;
+    };
+  } catch {}
+  const wrap = (p, n, f) => {
+    const o = p && p[n];
+    if (typeof o !== 'function') return;
+    p[n] = function () {
+      const t = now();
+      try { return o.apply(this, arguments); } finally {
+        gl.ms += now() - t;
+        if (f) try { f(arguments); } catch {}
+      }
+    };
+  };
+  for (const C of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
+    if (!C) continue;
+    const p = C.prototype;
+    wrap(p, 'linkProgram', () => { gl.link++; });
+    for (const n of ['texImage2D', 'texSubImage2D', 'compressedTexImage2D', 'compressedTexSubImage2D', 'texImage3D', 'texSubImage3D'])
+      wrap(p, n, (a) => {
+        gl.tex++;
+        for (const x of a) {
+          if (x && x.byteLength) gl.texMB += x.byteLength / 1048576;
+          else if (x && typeof x === 'object' && x.width > 0 && x.height > 0) gl.texMB += (x.width * x.height * 4) / 1048576;
+        }
+      });
+    wrap(p, 'bufferData', (a) => { const b = a[1]; if (b && b.byteLength) gl.bufMB += b.byteLength / 1048576; });
+    for (const n of ['getProgramParameter', 'getShaderParameter', 'readPixels', 'finish', 'clientWaitSync']) wrap(p, n);
+  }
+
+  // which scripts ran in long frames (Chrome/Android only; Safari does not report this)
+  const lo = [];
+  try {
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        if (e.duration < 150) continue;
+        lo.push({
+          a: e.startTime, d: e.duration,
+          s: (e.scripts || []).map((s) => [
+            s.sourceFunctionName || String(s.invoker || '').split('/').pop().slice(0, 40) || '?',
+            (s.sourceURL || '').split('/').pop().split('?')[0], s.sourceCharPosition, Math.round(s.duration),
+          ]),
+        });
+        if (lo.length > 300) lo.shift();
+      }
+    }).observe({ type: 'long-animation-frame', buffered: true });
+  } catch {}
+  const fill = () => {
+    const t = now();
+    for (const f of L.fz) {
+      if (f.fns || t - (f.a + f.d) < 800) continue;
+      const m = {};
+      for (const x of lo) if (x.a + x.d >= f.a - 30 && x.a <= f.a + f.d)
+        for (const [fn, url, pos, ms] of x.s) { const k = `${fn}@${url}${pos >= 0 ? ':' + pos : ''}`; m[k] = (m[k] || 0) + ms; }
+      f.fns = Object.entries(m).sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, v]) => `${k} ${v}ms`);
+      dirty = true;
+    }
+  };
+
+  const phase = () => {
+    try {
+      const g = window.luna;
+      if (!g) return 'loading';
+      const n = g.race && g.race.phase && g.race.phase.name;
+      if (n) return n;
+      const app = document.getElementById('app');
+      if (app && app.classList.contains('racing')) return 'race';
+      return g.state.driving ? 'drive' : 'menu';
+    } catch { return '?'; }
+  };
+  const snap = () => {
+    const s = { link: gl.link, tex: gl.tex, texMB: gl.texMB, bufMB: gl.bufMB, ms: gl.ms, progs: 0, geo: 0, karts: -1, shown: 0 };
+    try {
+      const r = window.luna.renderer;
+      s.progs = (r.info.programs || []).length;
+      s.geo = r.info.memory.geometries;
+      const e = window.luna.remote.entries;
+      s.karts = e.size;
+      for (const x of e.values()) if (x && x.shown) s.shown++;
+    } catch {}
+    return s;
+  };
+
+  let btn = null;
+  const badge = () => { if (btn) btn.textContent = `기록 ${L.fz.length}`; };
+  let last = 0, prev = null, cur = null, qs = null;
+  const tick = (t) => {
+    requestAnimationFrame(tick);
+    const p = phase();
+    if (p !== cur) { cur = p; L.ph.push([Math.round(t), p]); if (L.ph.length > 80) L.ph.shift(); dirty = true; }
+    try {
+      const s = window.luna && window.luna.state;
+      if (s) {
+        const v = `${s.quality}/${s.resolution}`;
+        if (v !== qs) { qs = v; L.q.push([Math.round(t), v]); dirty = true; }
+        if (!L.dev.cv) { const c = window.luna.renderer.domElement; L.dev.cv = `${c.width}x${c.height}`; }
+      }
+    } catch {}
+    const s = snap();
+    if (prev && last && t - last >= MIN && document.visibilityState === 'visible') {
+      const d = t - last;
+      L.fz.push({
+        a: Math.round(t - d), d: Math.round(d), p,
+        link: s.link - prev.link, progs: s.progs - prev.progs, tex: s.tex - prev.tex,
+        texMB: +(s.texMB - prev.texMB).toFixed(1), bufMB: +(s.bufMB - prev.bufMB).toFixed(1), ms: Math.round(s.ms - prev.ms),
+        geo: s.geo - prev.geo, karts: s.karts, shown: s.shown,
+        heap: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        zoom: window.visualViewport ? +window.visualViewport.scale.toFixed(2) : null, fns: null,
+      });
+      if (L.fz.length > 120) L.fz.shift();
+      dirty = true;
+      badge();
+    }
+    last = t;
+    prev = s;
+  };
+  requestAnimationFrame(tick);
+
+  try {
+    const vv = window.visualViewport;
+    let big = false;
+    vv.addEventListener('resize', () => {
+      const b = vv.scale > 1.01;
+      if (b !== big) { big = b; L.zoom.push([Math.round(now()), +vv.scale.toFixed(2)]); if (L.zoom.length > 40) L.zoom.shift(); dirty = true; }
+    });
+  } catch {}
+  addEventListener('webglcontextlost', () => { L.lost.push(Math.round(now())); dirty = true; }, true);
+  setInterval(() => { fill(); save(); }, 2000);
+  addEventListener('pagehide', () => { fill(); dirty = true; save(); });
+
+  const sec = (ms) => (ms / 1000).toFixed(1);
+  const text = (S) => {
+    const o = [];
+    o.push(`루나 카트 멈춤 기록 · ${new Date(S.at).toLocaleString('ko-KR')}`);
+    o.push(`기기: ${S.dev.os} · ${S.dev.br} · GPU ${S.dev.gpu || '?'} · 병렬컴파일 ${S.dev.par ? 'O' : 'X'} · 화면 ${S.dev.scr} · 캔버스 ${S.dev.cv || '?'} · 메모리 ${S.dev.mem || '?'}GB · 코어 ${S.dev.cores || '?'}`);
+    o.push(`그래픽: ${S.q.map(([t, v]) => `${sec(t)}s ${v}`).join(', ') || '?'}`);
+    o.push(`단계: ${S.ph.map(([t, p]) => `${sec(t)}s ${p}`).join(', ')}`);
+    if (S.lost.length) o.push(`그래픽 끊김: ${S.lost.map(sec).join('s, ')}s`);
+    if (S.zoom.length) o.push(`화면 확대: ${S.zoom.map(([t, z]) => `${sec(t)}s x${z}`).join(', ')}`);
+    o.push(`멈춤 ${S.fz.length}번 (0.3초 이상 · 페이지 연 뒤 초 [단계 +초]):`);
+    for (const f of S.fz) {
+      const ps = S.ph.filter(([t]) => t <= f.a).slice(-1)[0];
+      o.push(` ${sec(f.a)}s [${f.p} +${ps ? sec(f.a - ps[0]) : '?'}] ${sec(f.d)}초 · 셰이더 ${f.link}(새 ${f.progs}) · 텍스처 ${f.tex}회 ${f.texMB}MB · 버퍼 ${f.bufMB}MB · GL ${f.ms}ms · 지오 ${f.geo >= 0 ? '+' : ''}${f.geo}${f.karts >= 0 ? ` · 카트 ${f.shown}/${f.karts}` : ''} · 힙 ${f.heap ?? '?'}MB${f.zoom > 1.01 ? ' · 확대 x' + f.zoom : ''}${f.fns && f.fns.length ? ' · ' + f.fns.join(', ') : ''}`);
+    }
+    return o.join('\n');
+  };
+
+  const mount = () => {
+    btn = document.createElement('button');
+    btn.type = 'button';
+    btn.style.cssText = 'position:fixed;top:6px;left:6px;z-index:60;font:600 12px/1 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.4);border-radius:12px;padding:6px 9px;touch-action:manipulation;user-select:none;-webkit-user-select:none';
+    badge();
+    const panel = document.createElement('div');
+    panel.style.cssText = 'position:fixed;inset:4vh 4vw;z-index:61;display:none;flex-direction:column;gap:8px;background:rgba(12,14,18,.96);color:#e9eef2;border:1px solid rgba(255,255,255,.25);border-radius:12px;padding:10px;box-sizing:border-box';
+    const pre = document.createElement('pre');
+    pre.style.cssText = 'flex:1;margin:0;overflow:auto;white-space:pre-wrap;word-break:break-all;font:11px/1.45 ui-monospace,Menlo,Consolas,monospace;user-select:text;-webkit-user-select:text';
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const show = () => { fill(); save(); pre.textContent = store.map(text).join('\n\n— 이전 기록 —\n'); panel.style.display = 'flex'; };
+    const mk = (label, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.style.cssText = 'font:600 13px system-ui,sans-serif;padding:8px 14px;border-radius:9px;border:1px solid rgba(255,255,255,.35);background:#24303a;color:#fff';
+      b.addEventListener('click', (e) => { e.stopPropagation(); fn(b); });
+      row.append(b);
+    };
+    mk('복사', async (b) => {
+      let ok = false;
+      try { await navigator.clipboard.writeText(pre.textContent); ok = true; } catch {}
+      if (!ok) {
+        try {
+          const r = document.createRange();
+          r.selectNodeContents(pre);
+          const sel = getSelection();
+          sel.removeAllRanges();
+          sel.addRange(r);
+          ok = document.execCommand('copy');
+        } catch {}
+      }
+      b.textContent = ok ? '복사됨' : '길게 눌러 복사';
+      setTimeout(() => { b.textContent = '복사'; }, 2000);
+    });
+    mk('지우기', () => { L.fz.length = 0; store = [L]; dirty = true; save(); badge(); show(); });
+    mk('닫기', () => { panel.style.display = 'none'; });
+    btn.addEventListener('click', (e) => { e.stopPropagation(); show(); });
+    panel.append(pre, row);
+    document.body.append(btn, panel);
+    window.__lkLog = () => store.map(text).join('\n\n— 이전 기록 —\n');
+  };
+  document.body ? mount() : addEventListener('DOMContentLoaded', mount);
+})();
