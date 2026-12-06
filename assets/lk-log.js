@@ -3,7 +3,11 @@
 // Every frame that takes 0.3 s or more is written down with what happened in it: shader programs linked,
 // texture and buffer uploads, time spent waiting inside WebGL, karts on screen, JS memory, the race phase
 // and (where the browser reports it) the scripts that ran. A small "기록" button at the top left opens the
-// list with a copy button. The last three page visits are kept on the device; nothing is sent anywhere.
+// list with copy and share buttons. The last three page visits are kept on the device; nothing is sent
+// anywhere unless the player shares it. Since the second version each freeze also says how much the
+// longest 25 ms heartbeat timer was late (막힘: the main thread was blocked; when it is small while the
+// frame was long, the wait was on the GPU side), the draw calls and their time, and where on the course it happened;
+// a frame-time table per phase shows the smaller hitches below 0.3 s.
 (() => {
   const FLAG = 'lk.log', DATA = 'lk.log.data', MIN = 300, KEEP = 3;
   const q = new URLSearchParams(location.search).get('log');
@@ -18,7 +22,7 @@
   const now = () => performance.now();
   const ua = navigator.userAgent;
   const L = {
-    v: 1, at: Date.now(), ph: [], q: [], fz: [], zoom: [], lost: [],
+    v: 1, at: Date.now(), ph: [], q: [], fz: [], zoom: [], lost: [], hist: {}, cond: null,
     dev: {
       os: (ua.match(/Android [\d.]+|iPhone OS [\d_]+|CPU OS [\d_]+|Windows NT [\d.]+|Mac OS X [\d_.]+/) || ['?'])[0].replace(/_/g, '.'),
       br: (ua.match(/SamsungBrowser\/[\d.]+|CriOS\/[\d.]+|EdgA?\/[\d.]+|Firefox\/[\d.]+|Chrome\/[\d.]+|Version\/[\d.]+/) || ['?'])[0],
@@ -34,7 +38,7 @@
   const save = () => { if (!dirty) return; dirty = false; try { localStorage.setItem(DATA, JSON.stringify(store)); } catch {} };
 
   // GPU name, and every WebGL call that compiles, uploads or waits
-  const gl = { link: 0, tex: 0, texMB: 0, bufMB: 0, ms: 0 };
+  const gl = { link: 0, tex: 0, texMB: 0, bufMB: 0, ms: 0, draws: 0, drawMs: 0 };
   try {
     const gc = HTMLCanvasElement.prototype.getContext;
     HTMLCanvasElement.prototype.getContext = function (type) {
@@ -73,8 +77,38 @@
         }
       });
     wrap(p, 'bufferData', (a) => { const b = a[1]; if (b && b.byteLength) gl.bufMB += b.byteLength / 1048576; });
-    for (const n of ['getProgramParameter', 'getShaderParameter', 'readPixels', 'finish', 'clientWaitSync']) wrap(p, n);
+    for (const n of ['getProgramParameter', 'getShaderParameter', 'readPixels', 'finish', 'clientWaitSync', 'getError', 'getParameter',
+      'checkFramebufferStatus', 'getUniformLocation', 'getActiveUniform', 'getAttribLocation', 'getActiveAttrib', 'getProgramInfoLog', 'getShaderInfoLog']) wrap(p, n);
+    // draw calls: counted and timed apart. On iPhones WebGL runs in a separate GPU process, so a draw call
+    // only takes long when that process is behind (for example building a pipeline or uploading).
+    for (const n of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced', 'drawRangeElements']) {
+      const o = p[n];
+      if (typeof o !== 'function') continue;
+      p[n] = function () { const t = now(); try { return o.apply(this, arguments); } finally { gl.draws++; gl.drawMs += now() - t; } };
+    }
   }
+
+  // the game's own frame time (requestAnimationFrame callbacks) and a heartbeat that shows whether the
+  // main thread was blocked (heartbeat late) or free while no frame came (heartbeat on time: GPU side)
+  // The recorder's own tick is queued ahead of every other callback of the next frame, so the work of a frame
+  // is counted in the gap that it delayed. Where the browser reports long animation frames (Chrome) the game's
+  // callbacks stay unwrapped, so that report still names the game's own functions.
+  // Every request for a frame also queues a recorder tick in front of it; ticks after the first in a frame
+  // return at once (same frame time), so the first callback of every frame is the recorder's and the work of
+  // a frame is counted in the gap it delayed. The game's own callbacks are passed on untouched.
+  let lastT = -1;
+  const raf = window.requestAnimationFrame.bind(window);
+  let tick = null;
+  const run = (t) => { if (t !== lastT) { lastT = t; tick(t); } };
+  try {
+    window.requestAnimationFrame = function (cb) {
+      if (tick) raf(run);
+      return raf(cb);
+    };
+  } catch {}
+  const hb = { last: now(), max: 0 };
+  const beat = () => { const t = now(); const g = t - hb.last; if (g > hb.max) hb.max = g; hb.last = t; setTimeout(beat, 25); };
+  setTimeout(beat, 25);
 
   // which scripts ran in long frames (Chrome/Android only; Safari does not report this)
   const lo = [];
@@ -117,7 +151,7 @@
     } catch { return '?'; }
   };
   const snap = () => {
-    const s = { link: gl.link, tex: gl.tex, texMB: gl.texMB, bufMB: gl.bufMB, ms: gl.ms, progs: 0, geo: 0, karts: -1, shown: 0 };
+    const s = { link: gl.link, tex: gl.tex, texMB: gl.texMB, bufMB: gl.bufMB, ms: gl.ms, draws: gl.draws, drawMs: gl.drawMs, progs: 0, geo: 0, karts: -1, shown: 0 };
     try {
       const r = window.luna.renderer;
       s.progs = (r.info.programs || []).length;
@@ -132,10 +166,13 @@
   let btn = null;
   const badge = () => { if (btn) btn.textContent = `기록 ${L.fz.length}`; };
   let last = 0, prev = null, cur = null, qs = null;
-  const tick = (t) => {
-    requestAnimationFrame(tick);
+  tick = (t) => {
     const p = phase();
-    if (p !== cur) { cur = p; L.ph.push([Math.round(t), p]); if (L.ph.length > 80) L.ph.shift(); dirty = true; }
+    if (p !== cur) {
+      cur = p; L.ph.push([Math.round(t), p]); if (L.ph.length > 80) L.ph.shift(); dirty = true;
+      try { const c = window.luna.conditions; L.cond = `${c.weather}/${c.time}`; } catch {}
+      if (!L.build && globalThis.lkBuild) L.build = globalThis.lkBuild;
+    }
     try {
       const s = window.luna && window.luna.state;
       if (s) {
@@ -145,24 +182,37 @@
       }
     } catch {}
     const s = snap();
-    if (prev && last && t - last >= MIN && document.visibilityState === 'visible') {
+    const tn = now();
+    const beatMax = Math.max(hb.max, tn - hb.last);   // a heartbeat still overdue now also counts
+    hb.max = 0;
+    hb.last = tn;
+    if (prev && last && document.visibilityState === 'visible') {
       const d = t - last;
-      L.fz.push({
-        a: Math.round(t - d), d: Math.round(d), p,
-        link: s.link - prev.link, progs: s.progs - prev.progs, tex: s.tex - prev.tex,
-        texMB: +(s.texMB - prev.texMB).toFixed(1), bufMB: +(s.bufMB - prev.bufMB).toFixed(1), ms: Math.round(s.ms - prev.ms),
-        geo: s.geo - prev.geo, karts: s.karts, shown: s.shown,
-        heap: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
-        zoom: window.visualViewport ? +window.visualViewport.scale.toFixed(2) : null, fns: null,
-      });
-      if (L.fz.length > 120) L.fz.shift();
+      // frame times per phase: how smooth play is between the big freezes
+      const h = (L.hist[p] ??= [0, 0, 0, 0, 0, 0, 0]);
+      h[d < 25 ? 0 : d < 40 ? 1 : d < 70 ? 2 : d < 120 ? 3 : d < 200 ? 4 : d < 300 ? 5 : 6]++;
+      if (d >= MIN) {
+        let pos = null;
+        try { const v = window.luna.vehicle; pos = { s: Math.round(v.s), kmh: Math.round(Math.abs(v.speed) * 3.6), cam: window.luna.state.camera }; } catch {}
+        L.fz.push({
+          a: Math.round(t - d), d: Math.round(d), p,
+          link: s.link - prev.link, progs: s.progs - prev.progs, tex: s.tex - prev.tex,
+          texMB: +(s.texMB - prev.texMB).toFixed(1), bufMB: +(s.bufMB - prev.bufMB).toFixed(1), ms: Math.round(s.ms - prev.ms),
+          draws: s.draws - prev.draws, drawMs: Math.round(s.drawMs - prev.drawMs), hb: Math.round(beatMax), pos,
+          geo: s.geo - prev.geo, karts: s.karts, shown: s.shown,
+          heap: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+          zoom: window.visualViewport ? +window.visualViewport.scale.toFixed(2) : null, fns: null,
+        });
+        if (L.fz.length > 120) L.fz.shift();
+        badge();
+      }
       dirty = true;
-      badge();
     }
     last = t;
     prev = s;
+    raf(run);
   };
-  requestAnimationFrame(tick);
+  raf(run);
 
   try {
     const vv = window.visualViewport;
@@ -179,16 +229,19 @@
   const sec = (ms) => (ms / 1000).toFixed(1);
   const text = (S) => {
     const o = [];
-    o.push(`루나 카트 멈춤 기록 · ${new Date(S.at).toLocaleString('ko-KR')}`);
+    o.push(`루나 카트 멈춤 기록 · ${new Date(S.at).toLocaleString('ko-KR')} · 빌드 ${S.build || '수정 전 파일'}`);
     o.push(`기기: ${S.dev.os} · ${S.dev.br} · GPU ${S.dev.gpu || '?'} · 병렬컴파일 ${S.dev.par ? 'O' : 'X'} · 화면 ${S.dev.scr} · 캔버스 ${S.dev.cv || '?'} · 메모리 ${S.dev.mem || '?'}GB · 코어 ${S.dev.cores || '?'}`);
     o.push(`그래픽: ${S.q.map(([t, v]) => `${sec(t)}s ${v}`).join(', ') || '?'}`);
-    o.push(`단계: ${S.ph.map(([t, p]) => `${sec(t)}s ${p}`).join(', ')}`);
+    o.push(`단계: ${S.ph.map(([t, p]) => `${sec(t)}s ${p}`).join(', ')}${S.cond ? ` · 조건 ${S.cond}` : ''}`);
+    const B = ['~25', '~40', '~70', '~120', '~200', '~300', '300+'];
+    for (const [p, h] of Object.entries(S.hist || {})) if (h.some((n) => n > 0)) o.push(`프레임 ${p} (ms): ${h.map((n, i) => `${B[i]} ${n}`).join(' · ')}`);
     if (S.lost.length) o.push(`그래픽 끊김: ${S.lost.map(sec).join('s, ')}s`);
     if (S.zoom.length) o.push(`화면 확대: ${S.zoom.map(([t, z]) => `${sec(t)}s x${z}`).join(', ')}`);
     o.push(`멈춤 ${S.fz.length}번 (0.3초 이상 · 페이지 연 뒤 초 [단계 +초]):`);
     for (const f of S.fz) {
       const ps = S.ph.filter(([t]) => t <= f.a).slice(-1)[0];
-      o.push(` ${sec(f.a)}s [${f.p} +${ps ? sec(f.a - ps[0]) : '?'}] ${sec(f.d)}초 · 셰이더 ${f.link}(새 ${f.progs}) · 텍스처 ${f.tex}회 ${f.texMB}MB · 버퍼 ${f.bufMB}MB · GL ${f.ms}ms · 지오 ${f.geo >= 0 ? '+' : ''}${f.geo}${f.karts >= 0 ? ` · 카트 ${f.shown}/${f.karts}` : ''} · 힙 ${f.heap ?? '?'}MB${f.zoom > 1.01 ? ' · 확대 x' + f.zoom : ''}${f.fns && f.fns.length ? ' · ' + f.fns.join(', ') : ''}`);
+      const x = f.hb === undefined ? '' : ` · 막힘 ${f.hb}ms · 그리기 ${f.draws}회 ${f.drawMs}ms${f.pos && f.p !== 'menu' && f.p !== 'loading' ? ` · ${f.pos.s}m ${f.pos.kmh}km/h ${f.pos.cam}` : ''}`;
+      o.push(` ${sec(f.a)}s [${f.p} +${ps ? sec(f.a - ps[0]) : '?'}] ${sec(f.d)}초${x} · 셰이더 ${f.link}(새 ${f.progs}) · 텍스처 ${f.tex}회 ${f.texMB}MB · 버퍼 ${f.bufMB}MB · GL ${f.ms}ms · 지오 ${f.geo >= 0 ? '+' : ''}${f.geo}${f.karts >= 0 ? ` · 카트 ${f.shown}/${f.karts}` : ''} · 힙 ${f.heap ?? '?'}MB${f.zoom > 1.01 ? ' · 확대 x' + f.zoom : ''}${f.fns && f.fns.length ? ' · ' + f.fns.join(', ') : ''}`);
     }
     return o.join('\n');
   };
@@ -229,6 +282,7 @@
       b.textContent = ok ? '복사됨' : '길게 눌러 복사';
       setTimeout(() => { b.textContent = '복사'; }, 2000);
     });
+    if (navigator.share) mk('공유', () => { navigator.share({ title: '루나 카트 멈춤 기록', text: pre.textContent }).catch(() => {}); });
     mk('지우기', () => { L.fz.length = 0; store = [L]; dirty = true; save(); badge(); show(); });
     mk('닫기', () => { panel.style.display = 'none'; });
     btn.addEventListener('click', (e) => { e.stopPropagation(); show(); });
