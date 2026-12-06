@@ -8,6 +8,10 @@
 // longest 25 ms heartbeat timer was late (막힘: the main thread was blocked; when it is small while the
 // frame was long, the wait was on the GPU side), the draw calls and their time, and where on the course it happened;
 // a frame-time table per phase shows the smaller hitches below 0.3 s.
+// Third version (12-06e): per freeze also the draw states first drawn and the shader programs first used in it
+// (with their names), the time spent in the game's frame callbacks, in three.js render() and in all WebGL
+// calls (with the single longest call), the time until the frame was on screen, and the touches; the page
+// also notes resize/blur/visibility events and how long the loading screen took to draw everything once.
 (() => {
   const FLAG = 'lk.log', DATA = 'lk.log.data', MIN = 300, KEEP = 3;
   const q = new URLSearchParams(location.search).get('log');
@@ -22,7 +26,7 @@
   const now = () => performance.now();
   const ua = navigator.userAgent;
   const L = {
-    v: 1, at: Date.now(), ph: [], q: [], fz: [], zoom: [], lost: [], hist: {}, cond: null,
+    v: 1, at: Date.now(), ph: [], q: [], fz: [], zoom: [], lost: [], hist: {}, cond: null, ev: [], prime: null,
     dev: {
       os: (ua.match(/Android [\d.]+|iPhone OS [\d_]+|CPU OS [\d_]+|Windows NT [\d.]+|Mac OS X [\d_.]+/) || ['?'])[0].replace(/_/g, '.'),
       br: (ua.match(/SamsungBrowser\/[\d.]+|CriOS\/[\d.]+|EdgA?\/[\d.]+|Firefox\/[\d.]+|Chrome\/[\d.]+|Version\/[\d.]+/) || ['?'])[0],
@@ -88,6 +92,77 @@
     }
   }
 
+  // v3: what each frame did. fr is filled between two recorder ticks and read at the next one.
+  const fresh = () => ({ js: 0, rd: 0, gall: 0, maxD: 0, maxN: '', ns: 0, nsN: [], fu: 0, fuN: [], touch: 0, step: null, tickAt: 0 });
+  let fr = fresh();
+  try {
+    const ids = new WeakMap(); let nid = 1;
+    const id = (o) => { if (!o) return 0; let v = ids.get(o); if (!v) { v = nid++; ids.set(o, v); } return v; };
+    const shName = new WeakMap(), progName = new WeakMap(), used = new WeakSet(), seen = new Set();
+    const st = { prog: null, fbo: null, vao: null, blend: false, bf: '', cm: '' };
+    const lays = new WeakMap(), defLay = { a: {}, s: '' };
+    const lay = () => { if (!st.vao) return defLay; let l = lays.get(st.vao); if (!l) { l = { a: {}, s: '' }; lays.set(st.vao, l); } return l; };
+    const touchLay = (loc, k, v) => { const l = lay(); (l.a[loc] ??= {})[k] = v; l.s = null; };
+    const layStr = (l) => { if (l.s === null) l.s = Object.keys(l.a).filter((k) => l.a[k].e).map((k) => `${k}=${l.a[k].f}/${l.a[k].d || 0}`).join(';'); return l.s; };
+    const C = window.WebGL2RenderingContext;
+    if (C) {
+      const p = C.prototype;
+      const after = (n, f) => { const o = p[n]; if (typeof o !== 'function') return; p[n] = function () { const r = o.apply(this, arguments); try { f(arguments, this); } catch {} return r; }; };
+      after('shaderSource', (a) => { const src = String(a[1] || ''); const m = /#define SHADER_NAME (.*)/.exec(src) || /#define SHADER_TYPE (.*)/.exec(src); shName.set(a[0], ((m && m[1]) || '').trim().slice(0, 40)); });
+      after('attachShader', (a) => { const n = shName.get(a[1]); if (n && !progName.get(a[0])) progName.set(a[0], n); });
+      after('useProgram', (a) => {
+        st.prog = a[0];
+        if (a[0] && !used.has(a[0])) { used.add(a[0]); fr.fu++; if (fr.fuN.length < 4) fr.fuN.push(progName.get(a[0]) || '?'); }
+      });
+      after('bindFramebuffer', (a, g) => { if (a[0] === g.FRAMEBUFFER || a[0] === g.DRAW_FRAMEBUFFER) st.fbo = a[1]; });
+      after('bindVertexArray', (a) => { st.vao = a[0]; });
+      after('enable', (a, g) => { if (a[0] === g.BLEND) st.blend = true; });
+      after('disable', (a, g) => { if (a[0] === g.BLEND) st.blend = false; });
+      after('blendFunc', (a) => { st.bf = `${a[0]},${a[1]}`; });
+      after('blendFuncSeparate', (a) => { st.bf = `${a[0]},${a[1]},${a[2]},${a[3]}`; });
+      after('colorMask', (a) => { st.cm = `${+a[0]}${+a[1]}${+a[2]}${+a[3]}`; });
+      after('vertexAttribPointer', (a) => touchLay(a[0], 'f', `${a[1]}x${a[2]}${a[3] ? 'n' : ''}s${a[4]}o${a[5]}`));
+      after('vertexAttribIPointer', (a) => touchLay(a[0], 'f', `${a[1]}x${a[2]}Is${a[3]}o${a[4]}`));
+      after('enableVertexAttribArray', (a) => touchLay(a[0], 'e', 1));
+      after('disableVertexAttribArray', (a) => touchLay(a[0], 'e', 0));
+      after('vertexAttribDivisor', (a) => touchLay(a[0], 'd', a[1]));
+      for (const n of ['drawElements', 'drawArrays', 'drawElementsInstanced', 'drawArraysInstanced', 'drawRangeElements']) {
+        after(n, (a) => {
+          const k = `${id(st.prog)}|${a[0]}|${layStr(lay())}|${id(st.fbo)}|${st.blend ? st.bf : '-'}|${st.cm}`;
+          if (seen.has(k)) return;
+          seen.add(k); fr.ns++;
+          if (fr.nsN.length < 4) fr.nsN.push(progName.get(st.prog) || '?');
+        });
+      }
+    }
+    // every WebGL call, timed (outermost wrapper): total per frame and the longest single call
+    for (const K of [window.WebGL2RenderingContext, window.WebGLRenderingContext]) {
+      if (!K) continue;
+      const p = K.prototype;
+      for (const n of Object.getOwnPropertyNames(p)) {
+        if (n === 'constructor') continue;
+        const d = Object.getOwnPropertyDescriptor(p, n);
+        if (!d || typeof d.value !== 'function') continue;
+        const o = d.value;
+        p[n] = function () {
+          const t = now();
+          try { return o.apply(this, arguments); } finally {
+            const x = now() - t;
+            fr.gall += x;
+            if (x > fr.maxD) { fr.maxD = x; fr.maxN = n; }
+          }
+        };
+      }
+    }
+  } catch {}
+  addEventListener('touchstart', () => { fr.touch++; }, { passive: true, capture: true });
+  const note = (n) => { L.ev.push([Math.round(now()), n]); if (L.ev.length > 60) L.ev.shift(); dirty = true; };
+  for (const n of ['resize', 'blur', 'focus', 'pagehide', 'pageshow', 'orientationchange']) addEventListener(n, () => note(n), true);
+  document.addEventListener('visibilitychange', () => note(document.visibilityState), true);
+  const mc = new MessageChannel();
+  let stepFor = null;
+  mc.port1.onmessage = () => { if (stepFor) stepFor.step = now() - stepFor.tickAt; };
+
   // the game's own frame time (requestAnimationFrame callbacks) and a heartbeat that shows whether the
   // main thread was blocked (heartbeat late) or free while no frame came (heartbeat on time: GPU side)
   // The recorder's own tick is queued ahead of every other callback of the next frame, so the work of a frame
@@ -101,9 +176,14 @@
   let tick = null;
   const run = (t) => { if (t !== lastT) { lastT = t; tick(t); } };
   try {
+    // the game's callbacks are timed only where the browser cannot name them itself (Safari): where it reports
+    // long animation frames (Chrome) a wrapper would make every report point at this file instead of the game
+    let loaf = false;
+    try { loaf = (PerformanceObserver.supportedEntryTypes || []).includes('long-animation-frame'); } catch {}
     window.requestAnimationFrame = function (cb) {
       if (tick) raf(run);
-      return raf(cb);
+      if (loaf || typeof cb !== 'function') return raf(cb);
+      return raf((t) => { const s = now(); try { return cb(t); } finally { fr.js += now() - s; } });
     };
   } catch {}
   const hb = { last: now(), max: 0 };
@@ -181,6 +261,16 @@
         if (!L.dev.cv) { const c = window.luna.renderer.domElement; L.dev.cv = `${c.width}x${c.height}`; }
       }
     } catch {}
+    try {
+      const r = window.luna && window.luna.renderer;
+      if (r && !r.__lkRender) {
+        const o = r.render;
+        r.render = function () { const t0 = now(); try { return o.apply(this, arguments); } finally { fr.rd += now() - t0; } };
+        r.__lkRender = 1;
+      }
+      const P = globalThis.lkPrimes;
+      if (P && P.length && P[P.length - 1].ms && (!L.prime || L.prime.length !== P.length)) { L.prime = P.map((x) => ({ ...x })); dirty = true; }
+    } catch {}
     const s = snap();
     const tn = now();
     const beatMax = Math.max(hb.max, tn - hb.last);   // a heartbeat still overdue now also counts
@@ -202,6 +292,8 @@
           geo: s.geo - prev.geo, karts: s.karts, shown: s.shown,
           heap: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
           zoom: window.visualViewport ? +window.visualViewport.scale.toFixed(2) : null, fns: null,
+          js: Math.round(fr.js), rd: Math.round(fr.rd), gall: Math.round(fr.gall), maxN: fr.maxN, maxD: Math.round(fr.maxD),
+          step: fr.step === null ? null : Math.round(fr.step), ns: fr.ns, nsN: fr.nsN, fu: fr.fu, fuN: fr.fuN, touch: fr.touch,
         });
         if (L.fz.length > 120) L.fz.shift();
         badge();
@@ -210,6 +302,10 @@
     }
     last = t;
     prev = s;
+    fr = fresh();
+    fr.tickAt = now();
+    stepFor = fr;
+    try { mc.port2.postMessage(0); } catch {}
     raf(run);
   };
   raf(run);
@@ -237,11 +333,13 @@
     for (const [p, h] of Object.entries(S.hist || {})) if (h.some((n) => n > 0)) o.push(`프레임 ${p} (ms): ${h.map((n, i) => `${B[i]} ${n}`).join(' · ')}`);
     if (S.lost.length) o.push(`그래픽 끊김: ${S.lost.map(sec).join('s, ')}s`);
     if (S.zoom.length) o.push(`화면 확대: ${S.zoom.map(([t, z]) => `${sec(t)}s x${z}`).join(', ')}`);
+    for (const x of Array.isArray(S.prime) ? S.prime : S.prime ? [S.prime] : []) o.push(`미리 그리기 ${sec(x.at || 0)}s: ${sec(x.ms)}초 · ${x.objects}개 · 오래 걸린 부분 ${(x.slowest || []).map(([n, ms]) => `${n} ${sec(ms)}초`).join(', ')}${x.error ? ' · 오류 ' + x.error : ''}`);
+    if (S.ev && S.ev.length) o.push(`이벤트: ${S.ev.map(([t, n]) => `${sec(t)}s ${n}`).join(', ')}`);
     o.push(`멈춤 ${S.fz.length}번 (0.3초 이상 · 페이지 연 뒤 초 [단계 +초]):`);
     for (const f of S.fz) {
       const ps = S.ph.filter(([t]) => t <= f.a).slice(-1)[0];
       const x = f.hb === undefined ? '' : ` · 막힘 ${f.hb}ms · 그리기 ${f.draws}회 ${f.drawMs}ms${f.pos && f.p !== 'menu' && f.p !== 'loading' ? ` · ${f.pos.s}m ${f.pos.kmh}km/h ${f.pos.cam}` : ''}`;
-      o.push(` ${sec(f.a)}s [${f.p} +${ps ? sec(f.a - ps[0]) : '?'}] ${sec(f.d)}초${x} · 셰이더 ${f.link}(새 ${f.progs}) · 텍스처 ${f.tex}회 ${f.texMB}MB · 버퍼 ${f.bufMB}MB · GL ${f.ms}ms · 지오 ${f.geo >= 0 ? '+' : ''}${f.geo}${f.karts >= 0 ? ` · 카트 ${f.shown}/${f.karts}` : ''} · 힙 ${f.heap ?? '?'}MB${f.zoom > 1.01 ? ' · 확대 x' + f.zoom : ''}${f.fns && f.fns.length ? ' · ' + f.fns.join(', ') : ''}`);
+      o.push(` ${sec(f.a)}s [${f.p} +${ps ? sec(f.a - ps[0]) : '?'}] ${sec(f.d)}초${x} · 셰이더 ${f.link}(새 ${f.progs}) · 텍스처 ${f.tex}회 ${f.texMB}MB · 버퍼 ${f.bufMB}MB · GL ${f.ms}ms · 지오 ${f.geo >= 0 ? '+' : ''}${f.geo}${f.karts >= 0 ? ` · 카트 ${f.shown}/${f.karts}` : ''} · 힙 ${f.heap ?? '?'}MB${f.zoom > 1.01 ? ' · 확대 x' + f.zoom : ''}${f.fns && f.fns.length ? ' · ' + f.fns.join(', ') : ''}${f.gall === undefined ? '' : ` · 새 그림 ${f.ns}${f.nsN.length ? '(' + f.nsN.join(', ') + ')' : ''} · 첫 사용 ${f.fu}${f.fuN.length ? '(' + f.fuN.join(', ') + ')' : ''} · 게임 ${f.js === null || f.js === undefined ? '?' : f.js}ms · 렌더 ${f.rd}ms · GL전체 ${f.gall}ms(최대 ${f.maxN || '-'} ${f.maxD}ms) · 화면까지 ${f.step ?? '?'}ms · 터치 ${f.touch}`}`);
     }
     return o.join('\n');
   };
