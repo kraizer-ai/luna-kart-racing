@@ -1,3 +1,15 @@
+// hotfix 2026-12-06: under assets/ this file is only reached by an old page that a browser kept (new pages
+// load their scripts from a folder per build). Move such a page to the site's current build, once.
+(function(){try{
+  var cs=document.currentScript;
+  if(!cs||!/\/assets\/lk-[a-z]+\.js/.test(cs.src||"")||window.lkPage||window.__lkMoved)return;
+  window.__lkMoved=1;var t0=Date.now();
+  fetch("./build.txt?t="+t0,{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){
+    t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t)||Date.now()-t0>8000)return;
+    try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}
+    var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);
+  }).catch(function(){});
+}catch(e){}})();
 // Freeze recorder (opt-in, 2026-12-06).
 // ?log=1 turns it on for this device (remembered), ?log=0 turns it off and deletes what it kept.
 // Every frame that takes 0.3 s or more is written down with what happened in it: shader programs linked,
@@ -112,7 +124,7 @@
       after('attachShader', (a) => { const n = shName.get(a[1]); if (n && !progName.get(a[0])) progName.set(a[0], n); });
       after('useProgram', (a) => {
         st.prog = a[0];
-        if (a[0] && !used.has(a[0])) { used.add(a[0]); fr.fu++; if (fr.fuN.length < 4) fr.fuN.push(progName.get(a[0]) || '?'); }
+        if (a[0] && !used.has(a[0])) { used.add(a[0]); fr.fu++; if (fr.fuN.length < 10) fr.fuN.push(progName.get(a[0]) || '?'); }
       });
       after('bindFramebuffer', (a, g) => { if (a[0] === g.FRAMEBUFFER || a[0] === g.DRAW_FRAMEBUFFER) st.fbo = a[1]; });
       after('bindVertexArray', (a) => { st.vao = a[0]; });
@@ -131,7 +143,7 @@
           const k = `${id(st.prog)}|${a[0]}|${layStr(lay())}|${id(st.fbo)}|${st.blend ? st.bf : '-'}|${st.cm}`;
           if (seen.has(k)) return;
           seen.add(k); fr.ns++;
-          if (fr.nsN.length < 4) fr.nsN.push(progName.get(st.prog) || '?');
+          if (fr.nsN.length < 10) fr.nsN.push(progName.get(st.prog) || '?');
         });
       }
     }
@@ -252,6 +264,7 @@
       cur = p; L.ph.push([Math.round(t), p]); if (L.ph.length > 80) L.ph.shift(); dirty = true;
       try { const c = window.luna.conditions; L.cond = `${c.weather}/${c.time}`; } catch {}
       if (!L.build && globalThis.lkBuild) L.build = globalThis.lkBuild;
+      if (!L.page && window.lkPage) L.page = window.lkPage;
     }
     try {
       const s = window.luna && window.luna.state;
@@ -325,7 +338,7 @@
   const sec = (ms) => (ms / 1000).toFixed(1);
   const text = (S) => {
     const o = [];
-    o.push(`루나 카트 멈춤 기록 · ${new Date(S.at).toLocaleString('ko-KR')} · 빌드 ${S.build || '수정 전 파일'}`);
+    o.push(`루나 카트 멈춤 기록 · ${new Date(S.at).toLocaleString('ko-KR')} · 빌드 ${S.build || '수정 전 파일'}${S.page && S.page !== S.build ? ' (페이지 ' + S.page + ')' : ''}`);
     o.push(`기기: ${S.dev.os} · ${S.dev.br} · GPU ${S.dev.gpu || '?'} · 병렬컴파일 ${S.dev.par ? 'O' : 'X'} · 화면 ${S.dev.scr} · 캔버스 ${S.dev.cv || '?'} · 메모리 ${S.dev.mem || '?'}GB · 코어 ${S.dev.cores || '?'}`);
     o.push(`그래픽: ${S.q.map(([t, v]) => `${sec(t)}s ${v}`).join(', ') || '?'}`);
     o.push(`단계: ${S.ph.map(([t, p]) => `${sec(t)}s ${p}`).join(', ')}${S.cond ? ` · 조건 ${S.cond}` : ''}`);
@@ -333,7 +346,7 @@
     for (const [p, h] of Object.entries(S.hist || {})) if (h.some((n) => n > 0)) o.push(`프레임 ${p} (ms): ${h.map((n, i) => `${B[i]} ${n}`).join(' · ')}`);
     if (S.lost.length) o.push(`그래픽 끊김: ${S.lost.map(sec).join('s, ')}s`);
     if (S.zoom.length) o.push(`화면 확대: ${S.zoom.map(([t, z]) => `${sec(t)}s x${z}`).join(', ')}`);
-    for (const x of Array.isArray(S.prime) ? S.prime : S.prime ? [S.prime] : []) o.push(`미리 그리기 ${sec(x.at || 0)}s: ${sec(x.ms)}초 · ${x.objects}개 · 오래 걸린 부분 ${(x.slowest || []).map(([n, ms]) => `${n} ${sec(ms)}초`).join(', ')}${x.error ? ' · 오류 ' + x.error : ''}`);
+    for (const x of Array.isArray(S.prime) ? S.prime : S.prime ? [S.prime] : []) o.push(`미리 그리기 ${sec(x.at || 0)}s: ${sec(x.ms)}초 · ${x.objects}개${x.variants ? ' · 변형 ' + x.variants : ''}${x.path ? ' · ' + x.path : ''} · 오래 걸린 부분 ${(x.slowest || []).map(([n, ms]) => `${n} ${sec(ms)}초`).join(', ')}${x.error ? ' · 오류 ' + x.error : ''}`);
     if (S.ev && S.ev.length) o.push(`이벤트: ${S.ev.map(([t, n]) => `${sec(t)}s ${n}`).join(', ')}`);
     o.push(`멈춤 ${S.fz.length}번 (0.3초 이상 · 페이지 연 뒤 초 [단계 +초]):`);
     for (const f of S.fz) {

@@ -1,3 +1,15 @@
+// hotfix 2026-12-06: under assets/ this file is only reached by an old page that a browser kept (new pages
+// load their scripts from a folder per build). Move such a page to the site's current build, once.
+(function(){try{
+  var cs=document.currentScript;
+  if(!cs||!/\/assets\/lk-[a-z]+\.js/.test(cs.src||"")||window.lkPage||window.__lkMoved)return;
+  window.__lkMoved=1;var t0=Date.now();
+  fetch("./build.txt?t="+t0,{cache:"no-store"}).then(function(r){return r.ok?r.text():"";}).then(function(t){
+    t=(t||"").trim();if(!/^[0-9a-z-]{4,16}$/.test(t)||Date.now()-t0>8000)return;
+    try{if(sessionStorage.getItem("lk-build-try")===t)return;sessionStorage.setItem("lk-build-try",t);}catch(e){return;}
+    var u=new URL(location.href);u.searchParams.set("lkv",t);location.replace(u.href);
+  }).catch(function(){});
+}catch(e){}})();
 // Proximity arrows (owner's design, 2026-12-06).
 // In the four close views (driver's seat, above the seat, right behind, above right behind) a chevron
 // points at each kart that is close behind or beside you but not on screen. Nothing shows in the high
